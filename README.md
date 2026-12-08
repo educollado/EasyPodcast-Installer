@@ -6,8 +6,8 @@ Instalador automático de un solo archivo para [EasyPodcast](https://github.com/
 
 | Componente | Mínimo |
 |---|---|
-| PHP | 8.0+ |
-| Extensiones PHP | `pdo_sqlite`, `sqlite3`, `fileinfo`, `xmlwriter`, `zip`, `gd` |
+| PHP | 8.0+ (compatible con PHP 8.6) |
+| Extensiones PHP | `pdo_sqlite`, `sqlite3`, `fileinfo`, `xmlwriter`, `zip`, `gd`, `curl`, `simplexml`, `exif` |
 | Directorio de instalación | Escribible por el servidor web |
 | Extracción del paquete | `phar` (PharData) **o** `exec()` habilitado con `tar` disponible |
 

@@ -36,17 +36,28 @@ function deleteRecursive(string $path): void
     }
 }
 
-// Copia recursiva de directorio (usado tras la extracción con PharData)
+/**
+ * Copia recursivamente el contenido extraído y detiene la instalación si un
+ * directorio o fichero no puede escribirse. Evita informar de una instalación
+ * correcta cuando el alojamiento ha aplicado permisos insuficientes.
+ */
 function copyDir(string $src, string $dst): void
 {
-    foreach (array_diff((array) scandir($src), ['.', '..']) as $item) {
+    $items = @scandir($src);
+    if ($items === false) {
+        throw new RuntimeException('No se pudo leer el directorio extraído: ' . $src);
+    }
+
+    foreach (array_diff($items, ['.', '..']) as $item) {
         $s = $src . DIRECTORY_SEPARATOR . $item;
         $d = $dst . DIRECTORY_SEPARATOR . $item;
         if (is_dir($s)) {
-            @mkdir($d, 0755, true);
+            if (!is_dir($d) && !@mkdir($d, 0755, true) && !is_dir($d)) {
+                throw new RuntimeException('No se pudo crear el directorio: ' . $d);
+            }
             copyDir($s, $d);
-        } else {
-            copy($s, $d);
+        } elseif (!@copy($s, $d)) {
+            throw new RuntimeException('No se pudo copiar el fichero: ' . $d);
         }
     }
 }
@@ -175,7 +186,9 @@ function fetchJson(string $url): ?array
         ]);
         $body = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        // Los manejadores cURL son objetos desde PHP 8.0 y se liberan al
+        // perder su referencia; curl_close() está obsoleta desde PHP 8.5.
+        unset($ch);
         if (!$body || $code !== 200) {
             return null;
         }
@@ -211,7 +224,8 @@ function downloadFile(string $url, string $dest): bool
         ]);
         curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        // Evita curl_close(), obsoleta desde PHP 8.5 y sin efecto desde 8.0.
+        unset($ch);
         fclose($fp);
         return $code === 200 && filesize($dest) > 100;
     }
@@ -262,13 +276,13 @@ function systemChecks(): array
     $checks[] = [
         'group'    => 'PHP',
         'label'    => 'PHP ' . PHP_VERSION,
-        'req'      => 'PHP 8+ recomendado',
+        'req'      => 'PHP 8.0 o posterior (compatible con PHP 8.6)',
         'ok'       => PHP_MAJOR_VERSION >= 8,
         'required' => true,
     ];
 
     // Extensiones obligatorias
-    foreach (['pdo_sqlite', 'sqlite3', 'fileinfo', 'xmlwriter', 'zip', 'gd'] as $ext) {
+    foreach (['pdo_sqlite', 'sqlite3', 'fileinfo', 'xmlwriter', 'zip', 'gd', 'curl', 'simplexml', 'exif'] as $ext) {
         $checks[] = [
             'group'    => 'Extensiones',
             'label'    => $ext,
@@ -277,15 +291,6 @@ function systemChecks(): array
             'required' => true,
         ];
     }
-
-    // curl — opcional; necesaria solo para importar feeds RSS externos
-    $checks[] = [
-        'group'    => 'Extensiones',
-        'label'    => 'curl',
-        'req'      => 'Importación de feeds RSS (opcional)',
-        'ok'       => extension_loaded('curl'),
-        'required' => false,
-    ];
 
     // Apache mod_rewrite (heurística; null = no determinado)
     $mrOk = null;
@@ -469,31 +474,33 @@ $currentStep = $done ? 4 : (int)$step;
   <title>EasyPodcast — Instalador</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    /* ── Variables (paleta EasyPodcast) ── */
+    /* ── Variables del tema predeterminado EasyPodcast ── */
     :root {
-      --bg:          #f5f2eb;
-      --card:        #fffefb;
-      --text:        #1d2a33;
-      --muted:       #6b6560;
-      --accent:      #b5470e;
-      --accent-d:    #8f3308;
-      --danger:      #b02a37;
-      --ok:          #2f855a;
-      --warn:        #92400e;
-      --border:      #d9d2c3;
-      --f-display:   'Fraunces', Georgia, serif;
-      --f-body:      'Figtree', system-ui, sans-serif;
+      color-scheme: light;
+      --bg:          #f4f7fa;
+      --card:        #ffffff;
+      --text:        #102033;
+      --muted:       #607087;
+      --accent:      #0c7c72;
+      --accent-d:    #075f58;
+      --danger:      #b4232f;
+      --ok:          #0c7c72;
+      --warn:        #8a5a00;
+      --border:      #dce4ec;
+      --f-display:   'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+      --f-body:      'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       --radius:      14px;
     }
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: var(--f-body);
-      background: var(--bg);
+      background-color: var(--bg);
       background-image:
-        radial-gradient(ellipse at 10% 0%,   rgba(181,71,14,.06) 0%, transparent 50%),
-        radial-gradient(ellipse at 90% 100%, rgba(181,71,14,.03) 0%, transparent 40%);
+        radial-gradient(circle at 10% 8%, rgba(12,124,114,.15), transparent 27%),
+        radial-gradient(circle at 90% 12%, rgba(58,116,193,.13), transparent 25%),
+        linear-gradient(180deg, #fbfdff 0%, #edf3f7 100%);
       color: var(--text);
       min-height: 100vh;
       padding: 2.5rem 1rem 3rem;
@@ -568,7 +575,7 @@ $currentStep = $done ? 4 : (int)$step;
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 1.75rem;
-      box-shadow: 0 2px 20px rgba(0,0,0,.06);
+      box-shadow: 0 12px 36px rgba(16,32,51,.08);
       margin-bottom: 1rem;
     }
     .card-title {
@@ -687,7 +694,7 @@ $currentStep = $done ? 4 : (int)$step;
     .btn.danger { background: var(--danger); }
     .btn.danger:hover { background: #8b1c27; }
     .btn.success { background: var(--ok); }
-    .btn.success:hover { background: #236035; }
+    .btn.success:hover { background: var(--accent-d); }
     .btn.ghost {
       background: transparent;
       color: var(--muted);
@@ -882,15 +889,6 @@ $currentStep = $done ? 4 : (int)$step;
             . '</li></ul>';
     }
     ?>
-
-    <?php if (!extension_loaded('curl')): ?>
-      <div class="box warn" style="margin-top:1rem;">
-        <strong>La extensión curl no está disponible.</strong>
-        La importación de feeds RSS no estará disponible tras la instalación.
-        Puedes instalar EasyPodcast sin curl; el resto de funciones funcionará con normalidad.
-        Habilita <code>curl</code> en tu configuración de PHP si necesitas esta funcionalidad.
-      </div>
-    <?php endif; ?>
 
     <?php if ($canGo): ?>
       <div class="box ok" style="margin-top:1rem;">
