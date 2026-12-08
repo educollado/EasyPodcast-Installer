@@ -36,14 +36,16 @@ Instalador automático de un solo archivo para [EasyPodcast](https://github.com/
 1. Consulta la [API de releases de GitHub](https://api.github.com/repos/educollado/EasyPodcast/releases/latest) para obtener la versión más reciente.
 2. Descarga el archivo `.tar.gz` de la release (usa cURL si está disponible, o `file_get_contents` como alternativa).
 3. Extrae el paquete con `PharData` (preferido) o con `exec(tar)` como método de reserva.
-4. Inicializa la base de datos SQLite ejecutando `schema.sql` mediante PDO o el CLI de `sqlite3`.
-5. Crea los directorios `audios/` e `images/` para los archivos multimedia.
-6. Se autoeliminan una vez completada la instalación.
+4. Comprueba que `.htaccess` esté instalado y, si el paquete lo omite, lo recupera desde la misma etiqueta de GitHub.
+5. Inicializa la base de datos SQLite ejecutando `schema.sql` mediante PDO o el CLI de `sqlite3`.
+6. Crea los directorios `audios/` e `images/` para los archivos multimedia.
+7. Se autoelimina una vez completada la instalación.
 
 ## Estructura generada tras la instalación
 
 ```
 tu-directorio/
+├── .htaccess         # Seguridad y rutas amigables de Apache
 ├── admin.php          # Panel de administración
 ├── index.php          # Sitio público del podcast
 ├── podcast.sqlite     # Base de datos SQLite

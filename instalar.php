@@ -10,6 +10,7 @@ declare(strict_types=1);
 define('INSTALLER',  basename(__FILE__));
 define('INSTALL_DIR', __DIR__);
 define('GH_API',     'https://api.github.com/repos/educollado/EasyPodcast/releases/latest');
+define('GH_RAW',     'https://raw.githubusercontent.com/educollado/EasyPodcast');
 define('UA',         'EasyPodcast-Installer/1.0');
 
 set_time_limit(300);
@@ -227,6 +228,30 @@ function downloadFile(string $url, string $dest): bool
     return file_put_contents($dest, $data) !== false;
 }
 
+/**
+ * Restaura un archivo imprescindible que no esté incluido en el paquete de
+ * la release, descargándolo desde la misma etiqueta del repositorio.
+ *
+ * @param array<array{ok:bool,msg:string}> $log
+ */
+function restoreReleaseFile(string $tag, string $relativePath, array &$log): bool
+{
+    $dest = INSTALL_DIR . DIRECTORY_SEPARATOR . $relativePath;
+    if (is_file($dest)) {
+        return true;
+    }
+
+    $url = GH_RAW . '/' . rawurlencode($tag) . '/' . str_replace('%2F', '/', rawurlencode($relativePath));
+    if (!downloadFile($url, $dest)) {
+        @unlink($dest);
+        $log[] = ['ok' => false, 'msg' => $relativePath . ' no está en el paquete y no se pudo recuperar.'];
+        return false;
+    }
+
+    $log[] = ['ok' => true, 'msg' => $relativePath . ' recuperado desde la etiqueta ' . $tag . '.'];
+    return true;
+}
+
 // ── Comprobaciones del sistema ────────────────────────────────
 
 function systemChecks(): array
@@ -387,7 +412,13 @@ function runInstall(bool $deleteExtra): array
         return ['ok' => false, 'error' => 'No se pudo extraer el paquete (PharData y exec fallaron).', 'log' => $log];
     }
 
-    // 6. Crear la base de datos (PDO preferido; sqlite3 CLI como reserva)
+    // 6. Asegurar archivos imprescindibles que algún paquete pueda omitir
+    $tag = (string) $release['tag_name'];
+    if (!restoreReleaseFile($tag, '.htaccess', $log)) {
+        return ['ok' => false, 'error' => 'No se pudo instalar el archivo .htaccess.', 'log' => $log];
+    }
+
+    // 7. Crear la base de datos (PDO preferido; sqlite3 CLI como reserva)
     $schema = INSTALL_DIR . '/schema.sql';
     $db     = INSTALL_DIR . '/podcast.sqlite';
 
@@ -399,7 +430,7 @@ function runInstall(bool $deleteExtra): array
         return ['ok' => false, 'error' => 'No se pudo crear la base de datos.', 'log' => $log];
     }
 
-    // 7. Crear directorios de medios
+    // 8. Crear directorios de medios
     @mkdir(INSTALL_DIR . '/audios', 0755, true);
     @mkdir(INSTALL_DIR . '/images', 0755, true);
     $log[] = ['ok' => true, 'msg' => 'Directorios audios/ e images/ creados.'];
