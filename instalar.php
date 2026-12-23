@@ -12,6 +12,7 @@ define('INSTALL_DIR', __DIR__);
 define('GH_API',     'https://api.github.com/repos/educollado/EasyPodcast/releases/latest');
 define('GH_RAW',     'https://raw.githubusercontent.com/educollado/EasyPodcast');
 define('UA',         'EasyPodcast-Installer/1.0');
+define('DB_FILE',    'podcast.sqlite');
 
 set_time_limit(300);
 
@@ -75,8 +76,8 @@ function extractTarGz(string $tmpFile, string $destDir, array &$log): bool
 {
     // ── Método 1: PharData ─────────────────────────────────────
     if (class_exists('PharData')) {
-        $tempDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'ep_' . uniqid();
-        @mkdir($tempDir, 0755, true);
+        $tempDir = dirname($tmpFile) . '/phar';
+        mkdir($tempDir, 0700);
         try {
             $phar = new PharData($tmpFile);
             $phar->extractTo($tempDir, null, true);
@@ -98,11 +99,7 @@ function extractTarGz(string $tmpFile, string $destDir, array &$log): bool
     }
 
     // ── Método 2: exec(tar) como reserva ──────────────────────
-    $disabled = array_map('trim', explode(',', (string)(ini_get('disable_functions') ?: '')));
-    $canExec  = function_exists('exec') && function_exists('escapeshellarg')
-                && !in_array('exec', $disabled, true)
-                && !in_array('escapeshellarg', $disabled, true);
-    if ($canExec) {
+    if (function_exists('exec') && function_exists('escapeshellarg')) {
         $escapedTmp = escapeshellarg($tmpFile);
         $escapedDir = escapeshellarg($destDir);
         exec("tar -xzf {$escapedTmp} --strip-components=1 -C {$escapedDir} 2>&1", $out, $code);
@@ -117,59 +114,43 @@ function extractTarGz(string $tmpFile, string $destDir, array &$log): bool
 }
 
 /**
- * Crea la base de datos ejecutando schema.sql.
- *
- * Método primario:  PDO (no requiere exec).
- * Método de reserva: exec(sqlite3 CLI).
- *
- * @param array<array{ok:bool,msg:string}> $log
+ * Ejecuta el esquema completo para conservar los bloques BEGIN…END de SQLite.
+ * La base temporal se descarta si falla cualquier sentencia.
  */
-function createDatabase(string $schema, string $db, array &$log): bool
+function createDatabase(string $schema, string $db): void
 {
-    // ── Método 1: PDO ──────────────────────────────────────────
-    try {
-        $pdo = new PDO('sqlite:' . $db);
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $sql = (string) file_get_contents($schema);
-        foreach (explode(';', $sql) as $stmt) {
-            $stmt = trim($stmt);
-            if ($stmt !== '') {
-                try { $pdo->exec($stmt); } catch (Throwable $t) { /* ignora sentencias no críticas */ }
-            }
-        }
-        $log[] = ['ok' => true, 'msg' => 'Base de datos creada con PDO.'];
-        return true;
-    } catch (Throwable $ex) {
-        $log[] = ['ok' => false, 'msg' => 'PDO: ' . $ex->getMessage() . '. Probando sqlite3 CLI…'];
+    $sql = @file_get_contents($schema);
+    if ($sql === false || trim($sql) === '') {
+        throw new RuntimeException('No se pudo leer schema.sql.');
     }
 
-    // ── Método 2: exec(sqlite3) como reserva ──────────────────
-    $disabled = array_map('trim', explode(',', (string)(ini_get('disable_functions') ?: '')));
-    $canExec  = function_exists('exec') && function_exists('escapeshellarg')
-                && !in_array('exec', $disabled, true)
-                && !in_array('escapeshellarg', $disabled, true);
-    if ($canExec) {
-        exec('sqlite3 ' . escapeshellarg($db) . ' < ' . escapeshellarg($schema) . ' 2>&1', $out, $code);
-        if ($code === 0) {
-            $log[] = ['ok' => true, 'msg' => 'Base de datos creada con sqlite3 CLI.'];
-            return true;
-        }
-        $log[] = ['ok' => false, 'msg' => 'sqlite3 CLI: ' . trim(implode(' ', $out))];
-    }
+    $pdo = new PDO('sqlite:' . $db, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $pdo->exec($sql);
+}
 
-    return false;
+/**
+ * Revisa los directorios reales antes de autorizar su borrado. Los enlaces
+ * se tratan como archivos para evitar recorrer ubicaciones ajenas.
+ */
+function assertSafeToDelete(string $path): void
+{
+    if (basename($path) === DB_FILE) {
+        throw new RuntimeException('Se ha encontrado un podcast.sqlite. Elige otro directorio de instalación.');
+    }
+    if (!is_link($path) && is_dir($path)) {
+        foreach (new FilesystemIterator($path) as $entry) {
+            assertSafeToDelete($entry->getPathname());
+        }
+    }
 }
 
 function extraFiles(): array
 {
-    $skip  = [INSTALLER, '.', '..'];
-    $files = [];
-    foreach ((array) scandir(INSTALL_DIR) as $f) {
-        if (!in_array($f, $skip, true)) {
-            $files[] = $f;
-        }
+    $files = @scandir(INSTALL_DIR);
+    if ($files === false) {
+        throw new RuntimeException('No se pudo leer el directorio de instalación.');
     }
-    return $files;
+    return array_values(array_diff($files, [INSTALLER, '.', '..']));
 }
 
 function fetchJson(string $url): ?array
@@ -203,7 +184,8 @@ function fetchJson(string $url): ?array
             return null;
         }
     }
-    return json_decode((string) $body, true) ?: null;
+    $data = json_decode((string) $body, true);
+    return is_array($data) ? $data : null;
 }
 
 function downloadFile(string $url, string $dest): bool
@@ -222,12 +204,12 @@ function downloadFile(string $url, string $dest): bool
             CURLOPT_USERAGENT      => UA,
             CURLOPT_SSL_VERIFYPEER => true,
         ]);
-        curl_exec($ch);
+        $downloaded = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         // Evita curl_close(), obsoleta desde PHP 8.5 y sin efecto desde 8.0.
         unset($ch);
         fclose($fp);
-        return $code === 200 && filesize($dest) > 100;
+        return $downloaded !== false && $code === 200 && filesize($dest) > 100;
     }
     $ctx  = stream_context_create(['http' => [
         'method'          => 'GET',
@@ -239,7 +221,7 @@ function downloadFile(string $url, string $dest): bool
     if (!$data || strlen($data) < 100) {
         return false;
     }
-    return file_put_contents($dest, $data) !== false;
+    return @file_put_contents($dest, $data) === strlen($data);
 }
 
 /**
@@ -248,9 +230,9 @@ function downloadFile(string $url, string $dest): bool
  *
  * @param array<array{ok:bool,msg:string}> $log
  */
-function restoreReleaseFile(string $tag, string $relativePath, array &$log): bool
+function restoreReleaseFile(string $tag, string $relativePath, string $directory, array &$log): bool
 {
-    $dest = INSTALL_DIR . DIRECTORY_SEPARATOR . $relativePath;
+    $dest = $directory . DIRECTORY_SEPARATOR . $relativePath;
     if (is_file($dest)) {
         return true;
     }
@@ -343,7 +325,7 @@ function systemChecks(): array
     $checks[] = [
         'group'    => 'Permisos',
         'label'    => 'Directorio escribible',
-        'req'      => e(INSTALL_DIR),
+        'req'      => INSTALL_DIR,
         'ok'       => is_writable(INSTALL_DIR),
         'required' => true,
     ];
@@ -363,104 +345,159 @@ function canProceed(array $checks): bool
 
 // ── Lógica de instalación ─────────────────────────────────────
 
-function runInstall(bool $deleteExtra): array
+function runInstall(array $confirmedFiles): array
 {
-    $log   = [];
-    $error = '';
+    $log = [];
+    $workspace = null;
+    $lock = @fopen(__FILE__, 'rb');
 
-    // 1. Borrar archivos previos
-    if ($deleteExtra) {
-        foreach (extraFiles() as $f) {
-            deleteRecursive(INSTALL_DIR . DIRECTORY_SEPARATOR . $f);
+    try {
+        // Bloquea el instalador, incluso entre sesiones de navegador distintas.
+        if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+            throw new RuntimeException('Ya hay una instalación en curso o no se pudo bloquear el instalador.');
         }
-        $log[] = ['ok' => true, 'msg' => 'Archivos previos eliminados.'];
-    }
 
-    // 2. Obtener info de la última release
-    $release = fetchJson(GH_API);
-    if (!$release || !isset($release['tag_name'])) {
-        return ['ok' => false, 'error' => 'No se pudo obtener la información de GitHub.', 'log' => $log];
-    }
+        $extras = extraFiles();
+        if ($extras !== $confirmedFiles) {
+            throw new RuntimeException('El directorio ha cambiado. Vuelve a revisarlo antes de instalar.');
+        }
+        foreach ($extras as $file) {
+            assertSafeToDelete(INSTALL_DIR . '/' . $file);
+        }
 
-    $version = ltrim((string) $release['tag_name'], 'v');
-    $tarUrl  = '';
-    foreach ($release['assets'] ?? [] as $asset) {
-        if (str_ends_with((string)($asset['name'] ?? ''), '.tar.gz')) {
-            $tarUrl = (string)$asset['browser_download_url'];
-            break;
+        $release = fetchJson(GH_API);
+        $tag = $release['tag_name'] ?? '';
+        if (!is_string($tag) || $tag === '') {
+            throw new RuntimeException('No se pudo obtener la información de GitHub.');
+        }
+
+        $tarUrl = (string) ($release['tarball_url'] ?? '');
+        foreach ($release['assets'] ?? [] as $asset) {
+            if (str_ends_with((string) ($asset['name'] ?? ''), '.tar.gz')) {
+                $tarUrl = (string) ($asset['browser_download_url'] ?? '');
+                break;
+            }
+        }
+        if ($tarUrl === '') {
+            throw new RuntimeException('No se encontró el archivo .tar.gz en la release.');
+        }
+        $log[] = ['ok' => true, 'msg' => 'Release detectada: ' . $tag];
+
+        // Prepara la release fuera del directorio web para que un fallo de
+        // descarga, extracción o SQLite deje intactos los archivos existentes.
+        $temporary = sys_get_temp_dir() . '/ep_' . bin2hex(random_bytes(16));
+        if (!@mkdir($temporary, 0700)) {
+            throw new RuntimeException('No se pudo crear el directorio temporal de instalación.');
+        }
+        $workspace = $temporary;
+        $package = $workspace . '/package.tar.gz';
+        $app = $workspace . '/app';
+        if (!downloadFile($tarUrl, $package) || !mkdir($app, 0755)) {
+            throw new RuntimeException('No se pudo preparar el paquete de instalación.');
+        }
+        if (!extractTarGz($package, $app, $log)) {
+            throw new RuntimeException('No se pudo extraer el paquete de instalación.');
+        }
+        if (!is_file($app . '/admin.php') || !is_file($app . '/index.php')
+            || file_exists($app . '/' . INSTALLER) || is_link($app . '/' . INSTALLER)
+            || file_exists($app . '/' . DB_FILE) || is_link($app . '/' . DB_FILE)) {
+            throw new RuntimeException('El contenido del paquete de instalación no es válido.');
+        }
+        if (!restoreReleaseFile($tag, '.htaccess', $app, $log)) {
+            throw new RuntimeException('No se pudo instalar el archivo .htaccess.');
+        }
+
+        $db = $workspace . '/database';
+        createDatabase($app . '/schema.sql', $db);
+        foreach (['audios', 'images', 'cache'] as $directory) {
+            if (!is_dir($app . '/' . $directory) && !mkdir($app . '/' . $directory, 0755)) {
+                throw new RuntimeException('No se pudo preparar el directorio ' . $directory . '.');
+            }
+        }
+
+        // Repite la comprobación tras la descarga y antes del primer borrado.
+        if (extraFiles() !== $extras) {
+            throw new RuntimeException('El directorio ha cambiado. Vuelve a revisarlo antes de instalar.');
+        }
+        foreach ($extras as $file) {
+            assertSafeToDelete(INSTALL_DIR . '/' . $file);
+        }
+        foreach ($extras as $file) {
+            deleteRecursive(INSTALL_DIR . '/' . $file);
+        }
+        if (extraFiles() !== []) {
+            throw new RuntimeException('No se pudieron eliminar todos los archivos previos.');
+        }
+
+        copyDir($app, INSTALL_DIR);
+
+        // Publica la base completa mediante un enlace local. Si el destino
+        // ya existe, link() falla sin abrirlo ni modificarlo.
+        $temporaryDb = @tempnam(INSTALL_DIR, DB_FILE . '-install-');
+        if ($temporaryDb === false) {
+            throw new RuntimeException('No se pudo preparar la base de datos en destino.');
+        }
+        try {
+            if (dirname($temporaryDb) !== INSTALL_DIR || !@copy($db, $temporaryDb)
+                || !@link($temporaryDb, INSTALL_DIR . '/' . DB_FILE)) {
+                throw new RuntimeException('No se pudo publicar la base de datos en destino.');
+            }
+        } finally {
+            unlink($temporaryDb);
+        }
+
+        return ['ok' => true, 'error' => '', 'log' => $log];
+    } catch (Throwable $ex) {
+        return ['ok' => false, 'error' => $ex->getMessage(), 'log' => $log];
+    } finally {
+        if ($workspace !== null) {
+            deleteRecursive($workspace);
+        }
+        if (is_resource($lock)) {
+            fclose($lock);
         }
     }
-    if (!$tarUrl) {
-        $tarUrl = (string)($release['tarball_url'] ?? '');
-    }
-    if (!$tarUrl) {
-        return ['ok' => false, 'error' => 'No se encontró el archivo .tar.gz en la release.', 'log' => $log];
-    }
-
-    $log[] = ['ok' => true, 'msg' => 'Release detectada: v' . $version];
-
-    // 3. Descargar
-    $tmpFile = INSTALL_DIR . '/ep_install.tar.gz';
-    if (!downloadFile($tarUrl, $tmpFile)) {
-        @unlink($tmpFile);
-        return ['ok' => false, 'error' => 'No se pudo descargar el paquete de instalación.', 'log' => $log];
-    }
-    $log[] = ['ok' => true, 'msg' => 'Paquete descargado (' . round(filesize($tmpFile) / 1024) . ' KB).'];
-
-    // 4. Extraer (PharData preferido; exec como reserva)
-    $extracted = extractTarGz($tmpFile, INSTALL_DIR, $log);
-
-    // 5. Borrar el tar.gz siempre
-    @unlink($tmpFile);
-
-    if (!$extracted) {
-        return ['ok' => false, 'error' => 'No se pudo extraer el paquete (PharData y exec fallaron).', 'log' => $log];
-    }
-
-    // 6. Asegurar archivos imprescindibles que algún paquete pueda omitir
-    $tag = (string) $release['tag_name'];
-    if (!restoreReleaseFile($tag, '.htaccess', $log)) {
-        return ['ok' => false, 'error' => 'No se pudo instalar el archivo .htaccess.', 'log' => $log];
-    }
-
-    // 7. Crear la base de datos (PDO preferido; sqlite3 CLI como reserva)
-    $schema = INSTALL_DIR . '/schema.sql';
-    $db     = INSTALL_DIR . '/podcast.sqlite';
-
-    if (!file_exists($schema)) {
-        return ['ok' => false, 'error' => 'schema.sql no encontrado tras la extracción.', 'log' => $log];
-    }
-
-    if (!createDatabase($schema, $db, $log)) {
-        return ['ok' => false, 'error' => 'No se pudo crear la base de datos.', 'log' => $log];
-    }
-
-    // 8. Crear directorios de medios
-    @mkdir(INSTALL_DIR . '/audios', 0755, true);
-    @mkdir(INSTALL_DIR . '/images', 0755, true);
-    $log[] = ['ok' => true, 'msg' => 'Directorios audios/ e images/ creados.'];
-
-    return ['ok' => true, 'error' => '', 'log' => $log];
 }
 
 // ── Despacho de pasos ─────────────────────────────────────────
 
-$step   = (string)($_GET['step'] ?? '1');
-$done   = isset($_GET['done']);
-$action = (string)($_POST['action'] ?? '');
+$step = $_GET['step'] ?? '1';
+$step = in_array($step, ['1', '2', '3'], true) ? $step : '1';
+$checks = systemChecks();
+$canGo = canProceed($checks);
+$done = false;
 $result = null;
+$extras = [];
 
-if ($step === '3' && $action === 'install') {
-    $result = runInstall(!empty($_POST['confirm_delete']));
-    if ($result['ok']) {
-        header('Location: ' . INSTALLER . '?done=1');
-        exit;
+// Solo el formulario del paso de revisión puede iniciar la instalación.
+if ($step === '2' || $step === '3') {
+    session_start();
+    $_SESSION['installer_csrf'] ??= bin2hex(random_bytes(32));
+    $csrf = $_SESSION['installer_csrf'];
+
+    if ($step === '2' && $canGo) {
+        try {
+            $extras = extraFiles();
+            $_SESSION['installer_files'] = $extras;
+        } catch (RuntimeException $ex) {
+            $result = ['ok' => false, 'error' => $ex->getMessage(), 'log' => []];
+        }
+    }
+
+    $confirmed = $_SESSION['installer_files'] ?? null;
+    session_write_close();
+    if ($step === '3' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'install') {
+        $token = $_POST['csrf_token'] ?? '';
+        if (!$canGo || !is_array($confirmed) || !is_string($token) || !hash_equals($csrf, $token)
+            || ($confirmed !== [] && ($_POST['confirm_delete'] ?? '') !== '1')) {
+            http_response_code(400);
+            $result = ['ok' => false, 'error' => 'Revisa la compatibilidad y confirma la instalación desde el asistente.', 'log' => []];
+        } else {
+            $result = runInstall($confirmed);
+            $done = $result['ok'];
+        }
     }
 }
-
-$checks  = systemChecks();
-$canGo   = canProceed($checks);
-$extras  = ($step === '2') ? extraFiles() : [];
 
 // ── HTML ──────────────────────────────────────────────────────
 
@@ -777,6 +814,7 @@ $currentStep = $done ? 4 : (int)$step;
       <span class="hero-icon">🎙️</span>
       <div class="hero-title">¡Instalación completada!</div>
       <p class="hero-sub">EasyPodcast se ha instalado correctamente.</p>
+      <p>Para crear el primer administrador, configura <code>PODCAST_SETUP_TOKEN</code> en el entorno de PHP e introduce ese código en el panel.</p>
     </div>
     <?php if ($selfDeleted): ?>
       <div class="box ok">
@@ -789,11 +827,11 @@ $currentStep = $done ? 4 : (int)$step;
       </div>
     <?php endif; ?>
     <div class="actions" style="justify-content: center;">
-      <a class="btn success" href="/admin.php">Ir al panel de administración →</a>
+      <a class="btn success" href="admin.php">Ir al panel de administración →</a>
     </div>
   </div>
 
-  <?php elseif ($step === '3' && $result !== null && !$result['ok']): ?>
+  <?php elseif ($result !== null && !$result['ok']): ?>
   <!-- ══════════════════════════════════════════ -->
   <!-- ERROR DE INSTALACIÓN                      -->
   <!-- ══════════════════════════════════════════ -->
@@ -815,7 +853,7 @@ $currentStep = $done ? 4 : (int)$step;
     </div>
   </div>
 
-  <?php elseif ($step === '2'): ?>
+  <?php elseif ($step === '2' && $canGo): ?>
   <!-- ══════════════════════════════════════════ -->
   <!-- PASO 2: DIRECTORIO                        -->
   <!-- ══════════════════════════════════════════ -->
@@ -826,6 +864,7 @@ $currentStep = $done ? 4 : (int)$step;
       <div class="box ok">El directorio está vacío. Listo para instalar.</div>
       <form method="post" action="?step=3">
         <input type="hidden" name="action" value="install">
+        <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
         <div class="actions">
           <button class="btn" type="submit">Instalar EasyPodcast →</button>
         </div>
@@ -846,6 +885,7 @@ $currentStep = $done ? 4 : (int)$step;
       <form method="post" action="?step=3"
             onsubmit="return confirm('Se eliminarán todos los archivos listados.\n¿Confirmas la instalación?');">
         <input type="hidden" name="action" value="install">
+        <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
         <input type="hidden" name="confirm_delete" value="1">
         <div class="actions">
           <button class="btn danger" type="submit">Borrar todo e instalar →</button>

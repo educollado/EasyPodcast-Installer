@@ -30,6 +30,9 @@ jobs:
       - name: Validar sintaxis
         run: php -l instalar.php
 
+      - name: Comprobar el esquema SQLite y la protección de datos
+        run: php -d error_reporting=E_ALL tests/install.php
+
       - name: Ejecutar instalador con E_ALL
         run: |
           php -d error_reporting=E_ALL -d display_errors=1 instalar.php > /tmp/installer-output.html 2>&1

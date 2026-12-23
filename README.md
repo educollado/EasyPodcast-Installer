@@ -1,6 +1,6 @@
 # EasyPodcast — Instalador
 
-Instalador automático de un solo archivo para [EasyPodcast](https://github.com/educollado/EasyPodcast). Descarga la última release desde GitHub, la extrae en el servidor y crea la base de datos SQLite, todo desde el navegador sin necesidad de acceso SSH ni herramientas adicionales.
+Instalador automático de un solo archivo para [EasyPodcast](https://github.com/educollado/EasyPodcast). Descarga la última release desde GitHub, la extrae en el servidor y crea la base de datos SQLite desde el navegador.
 
 ## Requisitos
 
@@ -8,7 +8,7 @@ Instalador automático de un solo archivo para [EasyPodcast](https://github.com/
 |---|---|
 | PHP | 8.0+ (compatible con PHP 8.6) |
 | Extensiones PHP | `pdo_sqlite`, `sqlite3`, `fileinfo`, `xmlwriter`, `zip`, `gd`, `curl`, `simplexml`, `exif` |
-| Directorio de instalación | Escribible por el servidor web |
+| Directorio de instalación | Escribible por el servidor web, con espacio temporal y enlaces duros disponibles (`link()`) |
 | Extracción del paquete | `phar` (PharData) **o** `exec()` habilitado con `tar` disponible |
 
 **Recomendado:** Apache con `mod_rewrite` habilitado para URLs amigables de episodios.
@@ -27,18 +27,18 @@ Instalador automático de un solo archivo para [EasyPodcast](https://github.com/
    - **Directorio** — comprueba si el directorio está limpio; si hay archivos previos, puedes eliminarlos desde esta pantalla.
    - **Instalación** — descarga y extrae la última release de EasyPodcast desde GitHub y crea la base de datos.
 
-4. Al finalizar serás redirigido al panel de administración (`/admin.php`).
+4. Abre el panel de administración desde la pantalla de confirmación. Para crear el primer administrador, configura `PODCAST_SETUP_TOKEN` en el entorno de PHP e introduce el código en el panel. Puedes retirar el valor tras el alta. Consulta la [guía de configuración de EasyPodcast](https://github.com/educollado/EasyPodcast/blob/main/SERVIDORES_WEB.md#alta-inicial-y-proxies-de-confianza).
 
 > **Seguridad:** el instalador intenta borrarse a sí mismo al completarse. Si el aviso indica que no pudo eliminarse, **borra `instalar.php` manualmente** antes de usar la aplicación.
 
 ## Qué hace el instalador
 
 1. Consulta la [API de releases de GitHub](https://api.github.com/repos/educollado/EasyPodcast/releases/latest) para obtener la versión más reciente.
-2. Descarga el archivo `.tar.gz` de la release (usa cURL si está disponible, o `file_get_contents` como alternativa).
+2. Descarga el archivo `.tar.gz` de la release y lo prepara en un directorio temporal.
 3. Extrae el paquete con `PharData` (preferido) o con `exec(tar)` como método de reserva.
 4. Comprueba que `.htaccess` esté instalado y, si el paquete lo omite, lo recupera desde la misma etiqueta de GitHub.
-5. Inicializa la base de datos SQLite ejecutando `schema.sql` mediante PDO o el CLI de `sqlite3`.
-6. Crea los directorios `audios/` e `images/` para los archivos multimedia.
+5. Inicializa la base de datos SQLite ejecutando `schema.sql` completo mediante PDO.
+6. Instala los archivos y crea los directorios `audios/`, `images/` y `cache/`. Si se confirmó un borrado, lo realiza después de validar el paquete y el esquema.
 7. Se autoelimina una vez completada la instalación.
 
 ## Estructura generada tras la instalación
