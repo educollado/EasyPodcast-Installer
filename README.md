@@ -13,7 +13,15 @@ Instalador automático de un solo archivo para [EasyPodcast](https://github.com/
 
 **Recomendado:** Apache con `mod_rewrite` habilitado para URLs amigables de episodios.
 
-## Instalación
+## Instalación sin código
+
+1. Descarga [`preparar.html`](https://github.com/educollado/EasyPodcast-Installer/releases/latest/download/preparar.html) y ábrelo en el navegador, introduce la dirección HTTPS de tu sitio y descarga el instalador personalizado.
+2. Sube el archivo al directorio raíz del sitio. Deja abierta la página de descarga y pulsa **Abrir el asistente** cuando termines.
+3. Sigue el asistente. Al abrir el panel en ese mismo navegador puedes elegir directamente el usuario y la contraseña del primer administrador.
+
+La descarga personalizada requiere EasyPodcast 2.4.0 o posterior. El permiso de alta caduca a los 30 minutos.
+
+## Instalación con el archivo genérico
 
 1. Descarga [`instalar.php` de la última release](https://github.com/educollado/EasyPodcast-Installer/releases/latest/download/instalar.php) y súbelo al directorio raíz de tu servidor web donde quieras instalar EasyPodcast (debe estar vacío o ser el único archivo en ese directorio).
 

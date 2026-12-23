@@ -12,9 +12,11 @@ define('INSTALL_DIR', __DIR__);
 define('GH_API',     'https://api.github.com/repos/educollado/EasyPodcast/releases/latest');
 define('GH_RAW',     'https://raw.githubusercontent.com/educollado/EasyPodcast');
 // La versión del agente identifica esta release al consultar GitHub.
-define('INSTALLER_VERSION', '1.2.0');
+define('INSTALLER_VERSION', '1.3.0');
 define('UA', 'EasyPodcast-Installer/' . INSTALLER_VERSION);
 define('DB_FILE',    'podcast.sqlite');
+// La página de descarga personaliza esta huella sin insertar el secreto en el PHP.
+define('DOWNLOAD_KEY_HASH', '');
 
 set_time_limit(300);
 
@@ -347,7 +349,7 @@ function canProceed(array $checks): bool
 
 // ── Lógica de instalación ─────────────────────────────────────
 
-function runInstall(array $confirmedFiles): array
+function runInstall(array $confirmedFiles, bool $personalized = false): array
 {
     $log = [];
     $workspace = null;
@@ -411,6 +413,18 @@ function runInstall(array $confirmedFiles): array
 
         $db = $workspace . '/database';
         createDatabase($app . '/schema.sql', $db);
+
+        // Una descarga personalizada solo publica paquetes que puedan entregar
+        // el alta inicial al navegador autorizado.
+        $setupGrant = null;
+        if ($personalized) {
+            $grantHelper = $app . '/lib/admin_setup_grant.php';
+            if (!is_file($grantHelper)) {
+                throw new RuntimeException('La versión de EasyPodcast disponible todavía no admite el alta automática.');
+            }
+            require_once $grantHelper;
+            $setupGrant = createAdminSetupGrant($app . '/lib');
+        }
         foreach (['audios', 'images', 'cache'] as $directory) {
             if (!is_dir($app . '/' . $directory) && !mkdir($app . '/' . $directory, 0755)) {
                 throw new RuntimeException('No se pudo preparar el directorio ' . $directory . '.');
@@ -448,7 +462,7 @@ function runInstall(array $confirmedFiles): array
             unlink($temporaryDb);
         }
 
-        return ['ok' => true, 'error' => '', 'log' => $log];
+        return ['ok' => true, 'error' => '', 'log' => $log, 'setupGrant' => $setupGrant];
     } catch (Throwable $ex) {
         return ['ok' => false, 'error' => $ex->getMessage(), 'log' => $log];
     } finally {
@@ -470,10 +484,51 @@ $canGo = canProceed($checks);
 $done = false;
 $result = null;
 $extras = [];
+$personalized = DOWNLOAD_KEY_HASH !== '';
+$isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
+
+if ($personalized) {
+    // Solo una sesión HTTPS que recibió la autorización desde la página
+    // de descarga puede hacer cambios con este instalador.
+    header('Cache-Control: no-store');
+    $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
+    if (!$secure) {
+        http_response_code(403);
+        exit('Abre el instalador mediante HTTPS.');
+    }
+    session_start([
+        'use_strict_mode' => 1,
+        'use_only_cookies' => 1,
+        'cookie_secure' => 1,
+        'cookie_httponly' => 1,
+        'cookie_samesite' => 'Lax',
+    ]);
+
+    $downloadKey = $_POST['download_key'] ?? null;
+    if ($isPost && $step === '1' && is_string($downloadKey) && strlen($downloadKey) === 64
+        && hash_equals(DOWNLOAD_KEY_HASH, hash('sha256', $downloadKey))) {
+        // La clave aleatoria de la descarga autoriza este POST inicial.
+        // Cambiamos el ID antes de conservar el permiso en la sesión.
+        session_regenerate_id(true);
+        $_SESSION['installer_download_hash'] = DOWNLOAD_KEY_HASH;
+        unset($_SESSION['installer_csrf'], $_SESSION['installer_files']);
+        session_write_close();
+        header('Location: ?step=1', true, 303);
+        exit;
+    }
+
+    if (($_SESSION['installer_download_hash'] ?? null) !== DOWNLOAD_KEY_HASH) {
+        http_response_code(403);
+        exit('Abre el instalador desde la página donde preparaste esta descarga.');
+    }
+}
 
 // Solo el formulario del paso de revisión puede iniciar la instalación.
 if ($step === '2' || $step === '3') {
-    session_start();
+    if (!$personalized) {
+        session_start();
+    }
     $_SESSION['installer_csrf'] ??= bin2hex(random_bytes(32));
     $csrf = $_SESSION['installer_csrf'];
 
@@ -487,18 +542,27 @@ if ($step === '2' || $step === '3') {
     }
 
     $confirmed = $_SESSION['installer_files'] ?? null;
-    session_write_close();
-    if ($step === '3' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'install') {
+    if (!$personalized) {
+        session_write_close();
+    }
+    if ($step === '3' && $isPost && ($_POST['action'] ?? '') === 'install') {
         $token = $_POST['csrf_token'] ?? '';
         if (!$canGo || !is_array($confirmed) || !is_string($token) || !hash_equals($csrf, $token)
             || ($confirmed !== [] && ($_POST['confirm_delete'] ?? '') !== '1')) {
             http_response_code(400);
             $result = ['ok' => false, 'error' => 'Revisa la compatibilidad y confirma la instalación desde el asistente.', 'log' => []];
         } else {
-            $result = runInstall($confirmed);
+            $result = runInstall($confirmed, $personalized);
             $done = $result['ok'];
+            if ($done && $personalized) {
+                $_SESSION[ADMIN_SETUP_GRANT_SESSION] = $result['setupGrant'];
+                unset($_SESSION['installer_download_hash'], $_SESSION['installer_csrf'], $_SESSION['installer_files']);
+            }
         }
     }
+}
+if ($personalized) {
+    session_write_close();
 }
 
 // ── HTML ──────────────────────────────────────────────────────
@@ -816,7 +880,11 @@ $currentStep = $done ? 4 : (int)$step;
       <span class="hero-icon">🎙️</span>
       <div class="hero-title">¡Instalación completada!</div>
       <p class="hero-sub">EasyPodcast se ha instalado correctamente.</p>
-      <p>Para crear el primer administrador, configura <code>PODCAST_SETUP_TOKEN</code> en el entorno de PHP e introduce ese código en el panel.</p>
+      <?php if ($personalized): ?>
+        <p>Continúa al panel desde este navegador para elegir el usuario y la contraseña.</p>
+      <?php else: ?>
+        <p>Para crear el primer administrador, configura <code>PODCAST_SETUP_TOKEN</code> en el entorno de PHP e introduce ese código en el panel.</p>
+      <?php endif; ?>
     </div>
     <?php if ($selfDeleted): ?>
       <div class="box ok">

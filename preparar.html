@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Instalar EasyPodcast</title>
+  <style>
+    body { font: 1rem/1.5 system-ui, sans-serif; color: #102033; background: #f4f7fa; margin: 0; }
+    main { max-width: 34rem; margin: 4rem auto; padding: 1.5rem; }
+    label { display: block; font-weight: 650; }
+    input, button { font: inherit; border-radius: .45rem; padding: .65rem .85rem; }
+    input { box-sizing: border-box; width: 100%; margin: .4rem 0 1rem; border: 1px solid #596b7d; }
+    button { border: 0; color: #fff; background: #1453a1; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    [role="status"] { min-height: 1.5rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Instalar EasyPodcast</h1>
+    <form id="preparar">
+      <label for="sitio">Dirección del sitio</label>
+      <input id="sitio" type="url" required placeholder="https://tu-dominio.com" autocomplete="url">
+      <button id="descargar" type="submit">Descargar instalar.php</button>
+    </form>
+    <p id="estado" role="status"></p>
+    <section id="continuar" hidden>
+      <p>Sube <code>instalar.php</code> a la raíz del sitio desde el gestor de archivos del hosting. Vuelve aquí para abrir el asistente.</p>
+      <button id="abrir" type="button">Abrir el asistente</button>
+    </section>
+  </main>
+  <script>
+    const preparar = document.getElementById('preparar');
+    const sitio = document.getElementById('sitio');
+    const descargar = document.getElementById('descargar');
+    const estado = document.getElementById('estado');
+    const continuar = document.getElementById('continuar');
+    const abrir = document.getElementById('abrir');
+    const origen = 'https://raw.githubusercontent.com/educollado/EasyPodcast-Installer/v1.3.0/instalar.php';
+    const marca = "define('DOWNLOAD_KEY_HASH', '');";
+    let destinoVerificado;
+    let claveDeDescarga;
+
+    const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+
+    preparar.addEventListener('submit', async event => {
+      event.preventDefault();
+      continuar.hidden = true;
+      claveDeDescarga = undefined;
+      const destino = new URL(sitio.value);
+      if (destino.protocol !== 'https:' || destino.username || destino.password
+        || destino.pathname !== '/' || destino.search || destino.hash) {
+        estado.textContent = 'Introduce la dirección HTTPS de la raíz del sitio.';
+        return;
+      }
+
+      descargar.disabled = true;
+      estado.textContent = 'Preparando la descarga…';
+      try {
+        const response = await fetch(origen, { credentials: 'omit' });
+        if (!response.ok) throw new Error();
+        const plantilla = await response.text();
+        if (plantilla.split(marca).length !== 2) throw new Error();
+
+        // Solo la huella se escribe en el PHP. La clave permanece en esta
+        // pestaña hasta que el cliente abre su asistente con un POST HTTPS.
+        const clave = hex(crypto.getRandomValues(new Uint8Array(32)));
+        const huella = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clave))));
+        const personalizado = plantilla.replace(marca, `define('DOWNLOAD_KEY_HASH', '${huella}');`);
+        const archivo = URL.createObjectURL(new Blob([personalizado], { type: 'application/x-php' }));
+        const enlace = document.createElement('a');
+        enlace.href = archivo;
+        enlace.download = 'instalar.php';
+        enlace.click();
+        setTimeout(() => URL.revokeObjectURL(archivo), 1000);
+
+        destinoVerificado = new URL('/instalar.php', destino).href;
+        claveDeDescarga = clave;
+        estado.textContent = '';
+        continuar.hidden = false;
+      } catch {
+        estado.textContent = 'La descarga no se pudo preparar. Vuelve a intentarlo.';
+      } finally {
+        descargar.disabled = false;
+      }
+    });
+
+    abrir.addEventListener('click', () => {
+      if (!claveDeDescarga) return;
+      // El POST mantiene la clave fuera de la URL y del historial.
+      const solicitud = document.createElement('form');
+      solicitud.method = 'post';
+      solicitud.action = destinoVerificado;
+      solicitud.target = '_blank';
+      solicitud.rel = 'noopener noreferrer';
+      const clave = document.createElement('input');
+      clave.type = 'hidden';
+      clave.name = 'download_key';
+      clave.value = claveDeDescarga;
+      solicitud.append(clave);
+      document.body.append(solicitud);
+      solicitud.submit();
+      solicitud.remove();
+    });
+  </script>
+</body>
+</html>
