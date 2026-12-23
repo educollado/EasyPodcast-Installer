@@ -1,5 +1,9 @@
 # Changelog
 
+## Siguiente release
+
+- La guía presenta primero la instalación con un solo archivo, FTP y navegador, sin código.
+
 ## 1.4.0
 
 - Quien descarga el único archivo `instalar.php` con `wget` puede ejecutarlo con PHP para abrir un enlace privado y crear el primer administrador sin introducir un código.

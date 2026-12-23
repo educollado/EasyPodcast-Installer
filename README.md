@@ -13,26 +13,26 @@ Instalador automático de un solo archivo para [EasyPodcast](https://github.com/
 
 **Recomendado:** Apache con `mod_rewrite` habilitado para URLs amigables de episodios.
 
+## Instalación con FTP y navegador sin código
+
+1. Abre la [página de instalación de EasyPodcast](https://www.easypodcast.eu/es/#instalar), introduce la dirección HTTPS de tu sitio y descarga un solo archivo, `instalar.php`.
+2. Sube ese archivo por FTP a la raíz del sitio, en un directorio vacío y escribible por PHP. Mantén abierta la pestaña desde la que lo descargaste.
+3. Vuelve a esa pestaña, pulsa **Abrir el asistente** y sigue los pasos. Abre el panel desde el mismo navegador para elegir el usuario y la contraseña del primer administrador.
+
+La descarga personalizada requiere EasyPodcast 2.4.0 o posterior. El permiso de alta caduca a los 30 minutos. Este método no requiere acceso a la terminal ni configurar un código en PHP.
+
 ## Instalación desde la terminal sin código
 
 En la raíz del sitio, descarga un solo archivo y ejecútalo con PHP:
 
 ```bash
-wget https://github.com/educollado/EasyPodcast-Installer/releases/latest/download/instalar.php
+wget -O instalar.php https://github.com/educollado/EasyPodcast-Installer/releases/latest/download/instalar.php
 php instalar.php https://tu-dominio.com
 ```
 
 Abre el enlace privado que aparece en la terminal y sigue el asistente en el mismo navegador. El enlace caduca a los 30 minutos. Una vez en el panel, elige el usuario y la contraseña del primer administrador.
 
 Si ya instalaste EasyPodcast 2.4.0 o posterior y aún falta crear el primer administrador, estos mismos comandos abren directamente el alta con la base existente.
-
-## Instalación desde la web sin código
-
-1. Descarga [`preparar.html`](https://github.com/educollado/EasyPodcast-Installer/releases/latest/download/preparar.html) y ábrelo en el navegador, introduce la dirección HTTPS de tu sitio y descarga el instalador personalizado.
-2. Sube el archivo al directorio raíz del sitio. Deja abierta la página de descarga y pulsa **Abrir el asistente** cuando termines.
-3. Sigue el asistente. Al abrir el panel en ese mismo navegador puedes elegir directamente el usuario y la contraseña del primer administrador.
-
-La descarga personalizada requiere EasyPodcast 2.4.0 o posterior. El permiso de alta caduca a los 30 minutos.
 
 ## Instalación con el archivo genérico
 
