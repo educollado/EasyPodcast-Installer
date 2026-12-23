@@ -15,7 +15,7 @@ Instalador automático de un solo archivo para [EasyPodcast](https://github.com/
 
 ## Instalación
 
-1. Descarga `instalar.php` y súbelo al directorio raíz de tu servidor web donde quieras instalar EasyPodcast (debe estar vacío o ser el único archivo en ese directorio).
+1. Descarga [`instalar.php` de la última release](https://github.com/educollado/EasyPodcast-Installer/releases/latest/download/instalar.php) y súbelo al directorio raíz de tu servidor web donde quieras instalar EasyPodcast (debe estar vacío o ser el único archivo en ese directorio).
 
 2. Abre el instalador en tu navegador:
    ```

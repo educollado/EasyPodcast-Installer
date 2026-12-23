@@ -11,7 +11,9 @@ define('INSTALLER',  basename(__FILE__));
 define('INSTALL_DIR', __DIR__);
 define('GH_API',     'https://api.github.com/repos/educollado/EasyPodcast/releases/latest');
 define('GH_RAW',     'https://raw.githubusercontent.com/educollado/EasyPodcast');
-define('UA',         'EasyPodcast-Installer/1.0');
+// La versión del agente identifica esta release al consultar GitHub.
+define('INSTALLER_VERSION', '1.2.0');
+define('UA', 'EasyPodcast-Installer/' . INSTALLER_VERSION);
 define('DB_FILE',    'podcast.sqlite');
 
 set_time_limit(300);
