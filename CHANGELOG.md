@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+- Quien descarga el único archivo `instalar.php` con `wget` puede ejecutarlo con PHP para abrir un enlace privado y crear el primer administrador sin introducir un código.
+- El enlace también permite completar un alta pendiente en EasyPodcast 2.4.0 o posterior sin volver a instalar la aplicación.
+
 ## 1.3.0
 
 - La página de descarga prepara un instalador que autoriza el alta del primer administrador en el navegador, sin mostrar ni pedir un código.

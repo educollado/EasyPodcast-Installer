@@ -33,6 +33,17 @@ jobs:
       - name: Comprobar el esquema SQLite y la protección de datos
         run: php -d error_reporting=E_ALL tests/install.php
 
+      - name: Comprobar la autorización desde la terminal
+        run: |
+          tmp="$(mktemp -d)"
+          cp instalar.php "$tmp/"
+          php "$tmp/instalar.php" https://example.test > "$tmp/link"
+          grep -Eq '^https://example\.test/instalar\.php#[a-f0-9]{64}$' "$tmp/link"
+          php -l "$tmp/.easypodcast-installer.local.php"
+          if php "$tmp/instalar.php" http://example.test; then
+            exit 1
+          fi
+
       - name: Ejecutar instalador con E_ALL
         run: |
           php -d error_reporting=E_ALL -d display_errors=1 instalar.php > /tmp/installer-output.html 2>&1

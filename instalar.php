@@ -12,11 +12,12 @@ define('INSTALL_DIR', __DIR__);
 define('GH_API',     'https://api.github.com/repos/educollado/EasyPodcast/releases/latest');
 define('GH_RAW',     'https://raw.githubusercontent.com/educollado/EasyPodcast');
 // La versión del agente identifica esta release al consultar GitHub.
-define('INSTALLER_VERSION', '1.3.0');
+define('INSTALLER_VERSION', '1.4.0');
 define('UA', 'EasyPodcast-Installer/' . INSTALLER_VERSION);
 define('DB_FILE',    'podcast.sqlite');
 // La página de descarga personaliza esta huella sin insertar el secreto en el PHP.
 define('DOWNLOAD_KEY_HASH', '');
+define('TERMINAL_AUTH_FILE', '.easypodcast-installer.local.php');
 
 set_time_limit(300);
 
@@ -25,6 +26,122 @@ set_time_limit(300);
 function e(string $s): string
 {
     return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+/**
+ * El acceso por terminal acredita que el operador puede escribir en el
+ * alojamiento. Guardamos una huella con caducidad y dejamos la clave en el
+ * fragmento del enlace para que nunca viaje en una petición GET.
+ */
+function prepareTerminalAccess(string $url): string
+{
+    $parts = parse_url($url);
+    if (!filter_var($url, FILTER_VALIDATE_URL) || $parts === false || ($parts['scheme'] ?? '') !== 'https'
+        || !in_array($parts['path'] ?? '', ['', '/'], true)
+        || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
+        throw new RuntimeException('Indica la dirección HTTPS de la raíz del sitio, por ejemplo https://tu-dominio.com.');
+    }
+
+    $key = bin2hex(random_bytes(32));
+    $record = "<?php http_response_code(404); exit;\n// "
+        . hash('sha256', $key) . ' ' . (time() + 1800) . "\n";
+    $target = INSTALL_DIR . '/' . TERMINAL_AUTH_FILE;
+    $temporary = @tempnam(INSTALL_DIR, '.easypodcast-installer-');
+    if ($temporary === false) {
+        throw new RuntimeException('No se pudo preparar el acceso. Comprueba los permisos del directorio.');
+    }
+    try {
+        if (dirname($temporary) !== INSTALL_DIR || @file_put_contents($temporary, $record) !== strlen($record)
+            || !@chmod($temporary, 0644) || !@rename($temporary, $target)) {
+            throw new RuntimeException('No se pudo preparar el acceso. Comprueba los permisos del directorio.');
+        }
+    } finally {
+        if (is_file($temporary)) {
+            unlink($temporary);
+        }
+    }
+
+    return rtrim($url, '/') . '/' . rawurlencode(INSTALLER) . '#' . $key;
+}
+
+/** Lee el permiso de terminal sin ejecutar el archivo de autorización. */
+function terminalAccessHash(): ?string
+{
+    $record = @file_get_contents(INSTALL_DIR . '/' . TERMINAL_AUTH_FILE);
+    if ($record === false || preg_match('/^\/\/ ([a-f0-9]{64}) ([0-9]+)$/m', $record, $match) !== 1
+        || time() >= (int) $match[2]) {
+        return null;
+    }
+    return $match[1];
+}
+
+/**
+ * Entrega el alta de una instalación existente a la sesión autorizada.
+ * Comprueba la base en modo de solo lectura y conserva su contenido intacto.
+ */
+function recoverInitialSetup(string $authorizationHash): bool
+{
+    $lock = @fopen(__FILE__, 'rb');
+    try {
+        if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB) || terminalAccessHash() !== $authorizationHash) {
+            throw new RuntimeException('El enlace ya no está disponible. Genera uno nuevo desde la terminal.');
+        }
+
+        $helper = INSTALL_DIR . '/lib/admin_setup_grant.php';
+        $dbPath = INSTALL_DIR . '/' . DB_FILE;
+        $configuredDb = getenv('PODCAST_DB_PATH');
+        if (!is_file($helper) || !is_file($dbPath)
+            || ($configuredDb !== false && $configuredDb !== '' && $configuredDb !== $dbPath)) {
+            throw new RuntimeException('El alta desde la terminal requiere EasyPodcast 2.4.0 o posterior con la base predeterminada.');
+        }
+        $pdo = new PDO('sqlite:' . $dbPath, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::SQLITE_ATTR_OPEN_FLAGS => PDO::SQLITE_OPEN_READONLY,
+        ]);
+        if ((int) $pdo->query('SELECT EXISTS (SELECT 1 FROM management)')->fetchColumn() === 1) {
+            throw new RuntimeException('Ya hay un administrador. Abre admin.php para acceder con tu cuenta.');
+        }
+
+        require_once $helper;
+        $grant = createAdminSetupGrant(INSTALL_DIR . '/lib');
+        if (!@unlink(INSTALL_DIR . '/' . TERMINAL_AUTH_FILE)) {
+            throw new RuntimeException('No se pudo consumir el enlace privado. Comprueba los permisos del directorio.');
+        }
+        $_SESSION[ADMIN_SETUP_GRANT_SESSION] = $grant;
+        return @unlink(__FILE__);
+    } finally {
+        if (is_resource($lock)) {
+            fclose($lock);
+        }
+    }
+}
+
+/** Convierte el fragmento del enlace de terminal en un POST de un solo origen. */
+function showTerminalActivation(): void
+{
+    header('Referrer-Policy: no-referrer');
+    ?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Abriendo EasyPodcast</title></head>
+<body>
+  <p>Abre el enlace privado que muestra la terminal para continuar con EasyPodcast.</p>
+  <form method="post" action="?step=1" id="activation">
+    <input type="hidden" name="download_key">
+  </form>
+  <script>
+    // Retira la clave de la barra de direcciones antes de activar la sesión.
+    const key = location.hash.slice(1);
+    if (/^[a-f0-9]{64}$/.test(key)) {
+      history.replaceState(null, '', location.pathname);
+      const form = document.getElementById('activation');
+      form.elements.download_key.value = key;
+      form.submit();
+    }
+  </script>
+</body>
+</html>
+    <?php
 }
 
 function deleteRecursive(string $path): void
@@ -154,7 +271,7 @@ function extraFiles(): array
     if ($files === false) {
         throw new RuntimeException('No se pudo leer el directorio de instalación.');
     }
-    return array_values(array_diff($files, [INSTALLER, '.', '..']));
+    return array_values(array_diff($files, [INSTALLER, TERMINAL_AUTH_FILE, '.', '..']));
 }
 
 function fetchJson(string $url): ?array
@@ -477,6 +594,20 @@ function runInstall(array $confirmedFiles, bool $personalized = false): array
 
 // ── Despacho de pasos ─────────────────────────────────────────
 
+if (PHP_SAPI === 'cli' && isset($_SERVER['argv'][1])) {
+    try {
+        if (count($_SERVER['argv']) !== 2 || DOWNLOAD_KEY_HASH !== '') {
+            throw new RuntimeException('Usa el archivo genérico con php instalar.php https://tu-dominio.com.');
+        }
+        echo "Abre este enlace privado en el navegador (válido durante 30 minutos):\n"
+            . prepareTerminalAccess($_SERVER['argv'][1]) . "\n";
+        exit;
+    } catch (RuntimeException $ex) {
+        fwrite(STDERR, $ex->getMessage() . "\n");
+        exit(1);
+    }
+}
+
 $step = $_GET['step'] ?? '1';
 $step = in_array($step, ['1', '2', '3'], true) ? $step : '1';
 $checks = systemChecks();
@@ -484,18 +615,25 @@ $canGo = canProceed($checks);
 $done = false;
 $result = null;
 $extras = [];
-$personalized = DOWNLOAD_KEY_HASH !== '';
+$terminalPath = INSTALL_DIR . '/' . TERMINAL_AUTH_FILE;
+$fromTerminal = DOWNLOAD_KEY_HASH === '' && (is_file($terminalPath) || is_link($terminalPath));
+$authorizationHash = $fromTerminal ? terminalAccessHash() : DOWNLOAD_KEY_HASH;
+$personalized = $fromTerminal || DOWNLOAD_KEY_HASH !== '';
 $isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
 
 if ($personalized) {
-    // Solo una sesión HTTPS que recibió la autorización desde la página
-    // de descarga puede hacer cambios con este instalador.
+    // Las descargas personalizadas y la terminal autorizan sesiones HTTPS.
+    // Ambas rutas verifican la huella antes de permitir cambios.
     header('Cache-Control: no-store');
     $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
     if (!$secure) {
         http_response_code(403);
         exit('Abre el instalador mediante HTTPS.');
+    }
+    if ($authorizationHash === null) {
+        http_response_code(403);
+        exit('El enlace ha caducado. Genera uno nuevo desde la terminal.');
     }
     session_start([
         'use_strict_mode' => 1,
@@ -507,18 +645,37 @@ if ($personalized) {
 
     $downloadKey = $_POST['download_key'] ?? null;
     if ($isPost && $step === '1' && is_string($downloadKey) && strlen($downloadKey) === 64
-        && hash_equals(DOWNLOAD_KEY_HASH, hash('sha256', $downloadKey))) {
-        // La clave aleatoria de la descarga autoriza este POST inicial.
-        // Cambiamos el ID antes de conservar el permiso en la sesión.
+        && hash_equals($authorizationHash, hash('sha256', $downloadKey))) {
+        // La clave aleatoria autoriza el POST inicial y regeneramos la sesión.
         session_regenerate_id(true);
-        $_SESSION['installer_download_hash'] = DOWNLOAD_KEY_HASH;
+        if ($fromTerminal && is_file(INSTALL_DIR . '/' . DB_FILE)) {
+            try {
+                $removed = recoverInitialSetup($authorizationHash);
+            } catch (Throwable $ex) {
+                http_response_code(409);
+                exit(e($ex->getMessage()));
+            }
+            session_write_close();
+            if ($removed) {
+                header('Location: admin.php', true, 303);
+            } else {
+                echo '<p>Elimina <code>' . e(INSTALLER) . '</code> del servidor y '
+                    . '<a href="admin.php">abre el panel para crear el administrador</a>.</p>';
+            }
+            exit;
+        }
+        $_SESSION['installer_download_hash'] = $authorizationHash;
         unset($_SESSION['installer_csrf'], $_SESSION['installer_files']);
         session_write_close();
         header('Location: ?step=1', true, 303);
         exit;
     }
 
-    if (($_SESSION['installer_download_hash'] ?? null) !== DOWNLOAD_KEY_HASH) {
+    if (($_SESSION['installer_download_hash'] ?? null) !== $authorizationHash) {
+        if ($fromTerminal && !$isPost && $step === '1') {
+            showTerminalActivation();
+            exit;
+        }
         http_response_code(403);
         exit('Abre el instalador desde la página donde preparaste esta descarga.');
     }
@@ -555,6 +712,9 @@ if ($step === '2' || $step === '3') {
             $result = runInstall($confirmed, $personalized);
             $done = $result['ok'];
             if ($done && $personalized) {
+                if ($fromTerminal) {
+                    @unlink($terminalPath);
+                }
                 $_SESSION[ADMIN_SETUP_GRANT_SESSION] = $result['setupGrant'];
                 unset($_SESSION['installer_download_hash'], $_SESSION['installer_csrf'], $_SESSION['installer_files']);
             }
